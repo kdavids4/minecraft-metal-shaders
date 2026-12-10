@@ -229,7 +229,9 @@ final class MetalPipeline implements BackendRenderPipeline {
 			long withDepth = pipelineNewCounted(ctx, vlib, vname, flib, fname, describe(stack, info, true, true), err, 4096);
 			if (withDepth == 0) throw new IllegalStateException(info.name() + ": " + MemoryUtil.memUTF8(err));
 			long withoutDepth = 0;
-			if (depth == null) {
+			// (26.4) a pipeline can carry a depth state yet be built for a subpass without depth (the water mask: depth state
+			// DEFAULT in its own R32_FLOAT-only pass): it draws in a pass without depth, so it needs that PSO too
+			if (depth == null || !subpassHasDepth(info)) {
 				if (GPU_COUNT) Native.gpuCountLabel(info.name() + " (no depth)");
 				withoutDepth = pipelineNewCounted(ctx, vlib, vname, flib, fname, describe(stack, info, false, true), err, 4096);
 				if (withoutDepth == 0) throw new IllegalStateException(info.name() + ": " + MemoryUtil.memUTF8(err));
@@ -432,6 +434,11 @@ final class MetalPipeline implements BackendRenderPipeline {
 		int attachment = target < subpass.colorAttachments().size() ? subpass.colorAttachments().getByte(target) : RenderPassLayout.ATTACHMENT_UNUSED;
 		if (attachment == RenderPassLayout.ATTACHMENT_UNUSED) return MetalConst.pixelFormat(GpuFormat.RGBA8_UNORM);
 		return MetalConst.pixelFormat(subpass.renderPassLayout().attachmentFormats().get(attachment));
+	}
+
+	/** (26.4) Whether the subpass the pipeline is built for has a depth attachment. */
+	static boolean subpassHasDepth(CreateInfo info) {
+		return info.subpass().depthStencilAttachment() != RenderPassLayout.ATTACHMENT_UNUSED;
 	}
 
 	/** (26.4) The subpass's depth attachment format, Depth32Float when it has none (the pass-without-depth PSO doesn't use it). */
