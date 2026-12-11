@@ -378,6 +378,12 @@ final class MetalEncoder implements CommandEncoderBackend {
 		PassAttachments.@Nullable Attachment<OptionalDouble> passDepth = PassAttachments.depth(descriptor);
 		List<PassAttachments.@Nullable Attachment<Optional<Vector4fc>>> colors = redirect != null ? List.of() : passColors;
 		PassAttachments.@Nullable Attachment<OptionalDouble> depth = redirect != null && redirect.depth() != 0 ? null : passDepth;
+		// (26.4) a pass that clears but renders only part of its attachments (GuiItemAtlas.drawToSlot: one item slot of the GUI
+		// items atlas) clears only that area: a clear load action would wipe every other slot of the atlas
+		if (redirect == null && !multi && partialArea(descriptor.renderArea(), colors, depth)) {
+			colors = this.clearColorsInArea(descriptor.renderArea(), colors);
+			depth = this.clearDepthInArea(descriptor.renderArea(), depth);
+		}
 		// Anything sampled inside this pass must have its deferred clear in memory before the pass starts (with lazyClears: when it's bound)
 		boolean lazy = LAZY_CLEARS && redirect == null && keptDelegate == null && !multi;
 		if (multi) {
@@ -543,6 +549,45 @@ final class MetalEncoder implements CommandEncoderBackend {
 			MemoryUtil.memPutAddress(handles + i * 8L, handle);
 		}
 		return size;
+	}
+
+	/** (26.4) Whether area leaves out part of the pass's attachments (sized by the first one, color before depth). */
+	private static boolean partialArea(com.mojang.renderpearl.api.commands.RenderPass.RenderArea area,
+		List<PassAttachments.@Nullable Attachment<Optional<Vector4fc>>> colors, PassAttachments.@Nullable Attachment<OptionalDouble> depth) {
+		GpuTextureView view = depth != null ? depth.textureView() : null;
+		for (var c : colors) {
+			if (c != null) {
+				view = c.textureView();
+				break;
+			}
+		}
+		if (view == null) return false;
+		return area.x() > 0 || area.y() > 0 || area.width() < view.getWidth(0) || area.height() < view.getHeight(0);
+	}
+
+	/** (26.4) Clears each color attachment's explicit clear inside area only; the returned attachments load instead. */
+	private List<PassAttachments.@Nullable Attachment<Optional<Vector4fc>>> clearColorsInArea(com.mojang.renderpearl.api.commands.RenderPass.RenderArea area,
+		List<PassAttachments.@Nullable Attachment<Optional<Vector4fc>>> colors) {
+		List<PassAttachments.@Nullable Attachment<Optional<Vector4fc>>> loaded = new ArrayList<>(colors.size());
+		for (var c : colors) {
+			if (c == null || c.clearValue().isEmpty()) {
+				loaded.add(c);
+				continue;
+			}
+			MetalTexture.View view = (MetalTexture.View) c.textureView();
+			this.clearRegion(view.metalTexture(), c.clearValue().get(), null, Double.NaN, area.x(), area.y(), area.width(), area.height(), view.baseMipLevel());
+			loaded.add(new PassAttachments.Attachment<>(view, Optional.empty(), true));
+		}
+		return loaded;
+	}
+
+	/** (26.4) clearColorsInArea for the depth attachment. */
+	private PassAttachments.@Nullable Attachment<OptionalDouble> clearDepthInArea(com.mojang.renderpearl.api.commands.RenderPass.RenderArea area,
+		PassAttachments.@Nullable Attachment<OptionalDouble> depth) {
+		if (depth == null || depth.clearValue().isEmpty()) return depth;
+		MetalTexture.View view = (MetalTexture.View) depth.textureView();
+		this.clearRegion(null, null, view.metalTexture(), depth.clearValue().getAsDouble(), area.x(), area.y(), area.width(), area.height(), view.baseMipLevel());
+		return new PassAttachments.Attachment<>(view, OptionalDouble.empty(), true);
 	}
 
 	/** The depth attachment's clear (its own, else its texture's deferred one, which it takes), NaN to load it. */
